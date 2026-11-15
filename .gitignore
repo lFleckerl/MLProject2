@@ -1,0 +1,5 @@
+# Données
+data/
+
+# Environnements Python
+.venv/

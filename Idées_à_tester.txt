@@ -3,7 +3,7 @@ Idées pour avancer sur le ML:
 - Faire du clustering sur les réactions en sortie du GPR, sans encoder, regarder l'aspect des clusters
 - Faire du clustering sur la sortie de l'encoder (sans la partie decoder)
 - Donner un sens à l'idée d'inverser le GPR ?
-- Méthodes de clustering à tester: k-means, Leiden (DBSCAN éventuellement). Ne pas choisir les hyperparamètres en fonction des seuls états de Neftel ou des étiquettes des patients (cela deviendrait une forme d'apprentissage supervisé). Choisir le nombre de clusters dans k-means avec le score silhouette maximum. Pour Leiden, essyaer différentes valeurs du paramètre de résolution et comparer la similarité.
+- Méthodes de clustering à tester: k-means, Leiden (DBSCAN éventuellement). Ne pas choisir les hyperparamètres en fonction des seuls états de Neftel ou des étiquettes des patients (cela deviendrait une forme d'apprentissage supervisé). Choisir le nombre de clusters dans k-means avec le score silhouette maximum. Pour Leiden, essyaer différentes valeurs du paramètre de résolution et comparer la similarité. Pour choisir la résolution critique: essayer de l'estimer avec les baselines.
 - Trouver une métrique pour les patients, le patient mixing suffit-il ?
-- Comparer les clusters avec GPR vs. dense ?
+- Comparer les clusters des autoencoders avec GPR vs. autoencoder simple (fully connected) ?
 - Reformuler le code, nettoyer.

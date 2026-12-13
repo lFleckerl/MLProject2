@@ -1,10 +1,15 @@
-"""Reusable clustering, oracle-comparison, and embedding-plotting helpers."""
+"""Clustering, oracle comparison and embedding plots shared by notebooks 02 and 03.
+
+Nothing here reads AnnData feature flags or uses oracle labels while clustering:
+every function receives the embedding it must work on. Oracle labels (Neftel
+states) are used only to *evaluate* a partition, never to build it.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from math import ceil, log
-from typing import Any
+from typing import Any, Callable, NamedTuple
 import warnings
 
 import matplotlib.pyplot as plt
@@ -28,6 +33,7 @@ from sklearn.preprocessing import StandardScaler
 
 DEFAULT_CLUSTER_COUNTS = (4, 6)
 DEFAULT_SILHOUETTE_SAMPLE_SIZE = 300
+ALL_ALGORITHMS = ("kmeans", "dbscan", "leiden")
 
 
 def _as_embedding(embedding: Any) -> np.ndarray:
@@ -253,6 +259,7 @@ def cluster_embedding(
     leiden_resolutions: Sequence[float] | None = None,
     metric_n_neighbors: int = 15,
     label_suffix: str | None = None,
+    algorithms: Sequence[str] = ALL_ALGORITHMS,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, np.ndarray]]:
     """Cluster any observation-by-dimension embedding without using oracle labels.
 
@@ -284,7 +291,16 @@ def cluster_embedding(
     label_suffix:
         Optional text appended to generated label keys, useful for distinguishing
         clusterings from different embedding dimensions.
+    algorithms:
+        Subset of ``("kmeans", "dbscan", "leiden")`` to run. The default runs all
+        three. Skipping DBSCAN (automatic eps search) and Leiden (resolution sweep)
+        is the main speed-up when only KMeans is needed; the rows of the algorithms
+        that do run are identical to a full run.
     """
+    algorithms = tuple(algorithms)
+    unknown = set(algorithms) - set(ALL_ALGORITHMS)
+    if not algorithms or unknown:
+        raise ValueError(f"algorithms must be a non-empty subset of {ALL_ALGORITHMS}; got {algorithms}")
     X = _as_embedding(embedding)
     targets = tuple(target_clusters)
     if not targets or any(
@@ -337,7 +353,7 @@ def cluster_embedding(
     metadata_rows = []
     labels_by_method: dict[str, np.ndarray] = {}
 
-    for count in targets:
+    for count in (targets if "kmeans" in algorithms else ()):
         method_key = f"kmeans_{count}{key_suffix}"
         model = KMeans(n_clusters=int(count), n_init=10, random_state=seed)
         labels = model.fit_predict(X)
@@ -368,38 +384,39 @@ def cluster_embedding(
         )
         labels_by_method[method_key] = labels.copy()
 
-    dbscan_model, dbscan_labels = _auto_dbscan(
-        X, dbscan_min_samples, dbscan_max_noise_fraction
-    )
-    result_rows.append(
-        {
-            "algorithm": "dbscan",
-            "target_clusters": np.nan,
-            **_cluster_quality(
-                X,
-                dbscan_labels,
-                dbscan_model,
-                silhouette_sample_size,
-                seed,
-                metric_n_neighbors,
-                metric_neighbor_indices,
-            ),
-        }
-    )
-    metadata_rows.append(
-        {
-            "label_key": f"dbscan{key_suffix}",
-            "algorithm": "dbscan",
-            "target_clusters": np.nan,
-            "n_observations": len(X),
-            "n_embedding_dimensions": X.shape[1],
-            "estimator_params": dbscan_model.get_params(deep=False),
-        }
-    )
-    labels_by_method[f"dbscan{key_suffix}"] = dbscan_labels.copy()
+    if "dbscan" in algorithms:
+        dbscan_model, dbscan_labels = _auto_dbscan(
+            X, dbscan_min_samples, dbscan_max_noise_fraction
+        )
+        result_rows.append(
+            {
+                "algorithm": "dbscan",
+                "target_clusters": np.nan,
+                **_cluster_quality(
+                    X,
+                    dbscan_labels,
+                    dbscan_model,
+                    silhouette_sample_size,
+                    seed,
+                    metric_n_neighbors,
+                    metric_neighbor_indices,
+                ),
+            }
+        )
+        metadata_rows.append(
+            {
+                "label_key": f"dbscan{key_suffix}",
+                "algorithm": "dbscan",
+                "target_clusters": np.nan,
+                "n_observations": len(X),
+                "n_embedding_dimensions": X.shape[1],
+                "estimator_params": dbscan_model.get_params(deep=False),
+            }
+        )
+        labels_by_method[f"dbscan{key_suffix}"] = dbscan_labels.copy()
 
     best_leiden = {}
-    for resolution in resolutions:
+    for resolution in (resolutions if "leiden" in algorithms else ()):
         labels = _leiden_labels(X, n_neighbors, resolution, seed)
         count = int(np.unique(labels).size)
         knn_purity = float(
@@ -414,7 +431,7 @@ def cluster_embedding(
             if target not in best_leiden or score > best_leiden[target][0]:
                 best_leiden[target] = (score, resolution, labels.copy())
 
-    for target in targets:
+    for target in (targets if "leiden" in algorithms else ()):
         _, resolution, labels = best_leiden[target]
         quality = _cluster_quality(
             X,
@@ -653,7 +670,7 @@ def select_best_clustering(
             f"no valid {metric} scores found for state={state!r}, subset={subset!r}, "
             f"feature_set={feature_set!r}"
         )
-    
+
     return best_embedding, best_labels, best_score
 
 
@@ -849,36 +866,207 @@ def plot_pca_explained_variance(
     plt.show()
     return pca, suggestions
 
-def display_embedding_report(display, A, embedding, emb_dim, state = "state6", subset = "pure", seed = 2026):
+
+# ---------------------------------------------------------------------------
+# Oracle labels and masks
+# ---------------------------------------------------------------------------
+def get_oracle(adata: Any) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Return ``(oracle_labels, oracle_masks)`` built from ``adata.obs``.
+
+    ``oracle_labels`` holds ``state4`` and ``state6``. ``oracle_masks`` holds ``all``
+    (cells that have a state label) and ``pure`` (labelled cells with a clear-cut
+    state, ``is_pure``). This is the single place where these are defined.
+    """
+    obs = adata.obs
+    missing = {"state4", "state6", "has_state_label", "is_pure"} - set(obs.columns)
+    if missing:
+        raise KeyError(f"adata.obs is missing columns: {sorted(missing)}")
     oracle_labels = {
-        "state4": A.obs["state4"].to_numpy(),
-        "state6": A.obs["state6"].to_numpy(),
+        "state4": obs["state4"].to_numpy(),
+        "state6": obs["state6"].to_numpy(),
     }
-    labelled = A.obs["has_state_label"].fillna(False).to_numpy(dtype=bool)
+    labelled = obs["has_state_label"].fillna(False).to_numpy(dtype=bool)
     oracle_masks = {
         "all": labelled,
-        "pure": labelled & A.obs["is_pure"].fillna(False).to_numpy(dtype=bool),
+        "pure": labelled & obs["is_pure"].fillna(False).to_numpy(dtype=bool),
     }
+    return oracle_labels, oracle_masks
 
+
+# ---------------------------------------------------------------------------
+# Embedding sweeps (one clustering + oracle evaluation per embedding)
+# ---------------------------------------------------------------------------
+class SweepResult(NamedTuple):
+    """Outputs of :func:`sweep_embeddings`, in the argument order of
+    :func:`select_best_clustering` so that ``select_best_clustering(*sweep, ...)`` works.
+
+    Every field is ``{feature_set: {key: value}}`` where ``key`` is the number of
+    components (or ``None`` for a raw, unreduced embedding).
+    """
+
+    results: dict
+    metadata: dict
+    labels: dict
+    oracle_metrics: dict
+    embeddings: dict
+
+
+def sweep_embeddings(
+    embed_fn: Callable[[str, int | None], Any],
+    components: Mapping[str, Sequence[int | None]],
+    oracle_labels: Mapping[str, np.ndarray],
+    oracle_masks: Mapping[str, np.ndarray],
+    *,
+    seed: int,
+) -> SweepResult:
+    """Cluster and evaluate one embedding per ``(feature_set, n_components)``.
+
+    ``embed_fn(feature_set, n_components)`` builds the embedding (``n_components`` is
+    ``None`` for raw features). Clustering never sees the oracle; ``compare_with_oracle``
+    only scores the resulting partitions. Label keys end in ``_n_components_<n>``
+    (no suffix for raw features).
+    """
+    sweep = SweepResult({}, {}, {}, {}, {})
+    for feature_set, counts in components.items():
+        for field in sweep:
+            field[feature_set] = {}
+        for n in counts:
+            embedding = embed_fn(feature_set, n)
+            suffix = None if n is None else f"n_components_{n}"
+            results, metadata, labels = cluster_embedding(embedding, seed=seed, label_suffix=suffix)
+            comparisons = compare_with_oracle(labels, oracle_labels, masks=oracle_masks)
+            if n is not None:
+                comparisons["n_components"] = n
+                metadata["n_components"] = n
+            sweep.results[feature_set][n] = results
+            sweep.metadata[feature_set][n] = metadata
+            sweep.labels[feature_set][n] = labels
+            sweep.oracle_metrics[feature_set][n] = comparisons
+            sweep.embeddings[feature_set][n] = embedding
+    return sweep
+
+
+def _stack(tables: Mapping[Any, pd.DataFrame]) -> pd.DataFrame:
+    return pd.concat(list(tables.values()), ignore_index=True)
+
+
+def display_sweep_report(
+    sweep: SweepResult,
+    feature_set: str,
+    oracle_labels: Mapping[str, np.ndarray],
+    oracle_masks: Mapping[str, np.ndarray],
+    *,
+    family: str,
+    state: str,
+    subset: str,
+    metric: str,
+    seed: int,
+    select_best: bool = True,
+) -> None:
+    """Display the metric tables of one feature set and plot its UMAP.
+
+    With ``select_best`` the clustering with the highest oracle ``metric`` is plotted.
+    Because that choice uses the oracle, its score is an optimistic upper bound and
+    must not be read as an unbiased estimate. Without ``select_best`` (single
+    embedding, e.g. raw features) every clustering is drawn.
+    """
+    from IPython.display import display
+
+    print(f"{family} | features={feature_set} | reference state={state}, subset={subset}")
+    display(_stack(sweep.metadata[feature_set]))
+    display(_stack(sweep.results[feature_set]).round(3))
+    display(
+        _stack(sweep.oracle_metrics[feature_set])
+        .sort_values(["subset", "label_key"], kind="mergesort")
+        .reset_index(drop=True)
+        .round(3)
+    )
+    if select_best:
+        embedding, labels, score = select_best_clustering(
+            *sweep, feature_set=feature_set, state=state, subset=subset, metric=metric
+        )
+        print(f"Best clustering (oracle-selected, optimistic) on {metric}: {score:.3f}")
+    else:
+        (key,) = sweep.embeddings[feature_set]
+        embedding, labels = sweep.embeddings[feature_set][key], sweep.labels[feature_set][key]
+    plot_embedding_umap(
+        embedding, labels, oracle_labels[state],
+        reference_name=state, mask=oracle_masks[subset], seed=seed,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Evaluation tables shared by the baseline export and the autoencoder notebook
+# ---------------------------------------------------------------------------
+def evaluation_table(
+    results: pd.DataFrame,
+    metadata: pd.DataFrame,
+    oracle_metrics: pd.DataFrame,
+    **columns: Any,
+) -> pd.DataFrame:
+    """One row per (clustering, oracle, subset): cluster metrics joined with ARI/NMI.
+
+    ``results`` and ``metadata`` come from :func:`cluster_embedding` (same row order),
+    ``oracle_metrics`` from :func:`compare_with_oracle`. Extra keyword arguments are
+    inserted as constant leading columns (e.g. ``dataset="baseline"``).
+    """
+    if len(results) != len(metadata):
+        raise ValueError("results and metadata must have the same number of rows")
+    table = results.assign(label_key=metadata["label_key"].to_numpy()).merge(
+        oracle_metrics, on="label_key", validate="one_to_many"
+    )
+    for position, (name, value) in enumerate(columns.items()):
+        table.insert(position, name, value)
+    return table
+
+
+def baseline_evaluation_table(sweeps: Mapping[str, SweepResult]) -> pd.DataFrame:
+    """Stack the evaluation tables of every baseline embedding.
+
+    ``sweeps`` maps a family name (``"raw"``, ``"PCA"``, ``"ICA"``) to its
+    :class:`SweepResult`. The ``embedding`` column is ``raw_<features>`` or
+    ``<family>_<features>_<n_components>``, the identifier used by notebook 03.
+    """
+    tables = []
+    for family, sweep in sweeps.items():
+        for feature_set, by_key in sweep.results.items():
+            for key in by_key:
+                name = f"{family}_{feature_set}" if key is None else f"{family}_{feature_set}_{key}"
+                tables.append(
+                    evaluation_table(
+                        sweep.results[feature_set][key],
+                        sweep.metadata[feature_set][key],
+                        sweep.oracle_metrics[feature_set][key],
+                        dataset="baseline",
+                        embedding=name,
+                    )
+                )
+    if not tables:
+        raise ValueError("no baseline sweep to export")
+    return pd.concat(tables, ignore_index=True)
+
+
+def display_embedding_report(
+    adata: Any,
+    embedding: Any,
+    emb_dim: int,
+    state: str = "state6",
+    subset: str = "pure",
+    seed: int = 2026,
+) -> None:
+    """Cluster any embedding, compare it with the oracle, display tables and plot the UMAP."""
+    from IPython.display import display
+
+    oracle_labels, oracle_masks = get_oracle(adata)
     results, metadata, labels = cluster_embedding(
-    embedding, seed=seed, label_suffix=f"emb_dim_{emb_dim}"
+        embedding, seed=seed, label_suffix=f"emb_dim_{emb_dim}"
     )
     oracle_results = compare_with_oracle(labels, oracle_labels, masks=oracle_masks)
 
     display(metadata)
     display(results.round(3))
-    display(
-        oracle_results
-        .sort_values(["subset", "label_key"], kind="mergesort")
-        .reset_index(drop=True)
-        .round(3)
-    )
-
+    display(oracle_results.sort_values(["subset", "label_key"], kind="mergesort").reset_index(drop=True).round(3))
     plot_embedding_umap(
-        embedding,
-        labels,
-        oracle_labels[state],
-        reference_name=state,
-        mask=oracle_masks[subset],
-        seed=seed,
+        embedding, labels, oracle_labels[state],
+        reference_name=state, mask=oracle_masks[subset], seed=seed,
     )

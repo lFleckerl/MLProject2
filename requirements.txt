@@ -1,0 +1,16 @@
+numpy==2.5.4
+pandas==2.3.3
+scipy==1.18.1
+scikit-learn==1.9.1
+anndata==0.13.4
+scanpy==1.12.5
+cobra==0.32.1
+torch==2.15.0
+matplotlib==3.11.2
+igraph==1.0.0
+leidenalg==0.12.0
+umap-learn==0.6.0
+openpyxl==3.1.5
+ipython==9.18.1
+ipykernel==7.4.0
+jupyterlab==4.6.6

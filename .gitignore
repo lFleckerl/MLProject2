@@ -1,5 +1,6 @@
 # Dataset
-data/
+data/*
+!data/README.md
 
 .DS_Store
 *.pyc

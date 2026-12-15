@@ -1,0 +1,6 @@
+method,ARI_state4_all,ARI_within,patient_mixing,knn_purity_other_patients,NMI_cycling,ARI_state4_pure,ARI_state4_all_std,ARI_within_std,patient_mixing_std,knn_purity_other_patients_std,NMI_cycling_std,ARI_state4_pure_std
+AE_dense_16,0.26,0.232,0.416,0.625,0.064,0.31,0.009,0.006,0.002,0.006,0.017,0.006
+AE_gpr_16,0.268,0.216,0.462,0.62,0.048,0.34,0.014,0.009,0.005,0.009,0.016,0.014
+AE_gpr_permBoth,0.25,0.208,0.456,0.615,0.044,0.3,0.008,0.022,0.013,0.004,0.014,0.004
+AE_gpr_permEnc,0.215,0.209,0.467,0.607,0.044,0.288,0.016,0.011,0.014,0.001,0.04,0.024
+AE_gpr_permMask,0.26,0.213,0.464,0.613,0.073,0.347,0.033,0.013,0.005,0.011,0.023,0.055

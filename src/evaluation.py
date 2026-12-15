@@ -1,10 +1,12 @@
-"""Evaluation metrics of the autoencoder embeddings (published states, within-tumour, neighbourhood, cell cycle).
+"""Evaluation metrics of learned cell embeddings (published states, within-tumour, neighbourhood, cell cycle).
 
-These metrics complement the shared clustering protocol of `src/clustering.py`; they take the embedding and the
+These metrics complement the shared clustering protocol of `src/clustering.py`; they take any embedding and the
 per-cell table `obs` (columns `patient`, `state4`, `state6`, `has_state_label`, `is_pure`, `cycling`).
 """
 
 from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -12,6 +14,26 @@ from sklearn.cluster import KMeans
 from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score, pairwise_distances
 from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import StandardScaler
+
+
+REPRESENTATION_METRICS = (
+    "ARI_state4_all",
+    "NMI_state4_all",
+    "ARI_state4_pure",
+    "NMI_state4_pure",
+    "ARI_state6_all",
+    "NMI_state6_all",
+    "ARI_state6_pure",
+    "NMI_state6_pure",
+    "ARI_within",
+    "NMI_within",
+    "n_tumours_within",
+    "patient_mixing",
+    "knn_purity_state4",
+    "knn_purity_other_patients",
+    "NMI_cycling",
+    "NMI_state4_same_cells",
+)
 
 
 def cluster_kmeans(embed, k, seed=0):
@@ -124,20 +146,69 @@ def knn_purity_other_patients(embed, obs, n_neighbors=30, chunk=1000):
 
 
 def evaluate_embedding(embed, obs, name="method", seed=0):
-    """Standardise the embedding, then gather all metrics in one dict: published states, within-tumour,
-    neighbourhood, cross-patient purity and cell-cycle dependence.
+    """Evaluate one embedding using the shared protocol and return its row as a dict."""
+    result = evaluate_embeddings({name: [embed]}, obs, seeds=(seed,))
+    return result.iloc[0].to_dict()
+
+
+def evaluate_embeddings(
+    embedding_sets: Mapping[str, Sequence],
+    obs: pd.DataFrame,
+    seeds: Sequence[int] = tuple(range(5)),
+    embedding_seeds: Mapping[str, Sequence[int]] | None = None,
+) -> pd.DataFrame:
+    """Evaluate named embeddings with one shared protocol and return one row per seed.
+
+    Each mapping value contains one or more embeddings for a method. Metrics that do not
+    depend on the k-means seed are computed once per embedding. ``embedding_seed`` records
+    supplied replicate identifiers. Summaries distinguish methods with multiple embeddings
+    from single embeddings, whose variability comes from the k-means seed instead.
     """
-    embed = np.asarray(embed, dtype=np.float64)
-    assert embed.shape[0] == len(obs)
-    embed = StandardScaler().fit_transform(embed)
-    res = {"method": name, "n_dims": embed.shape[1], "seed": seed}
-    res.update(evaluate_published_states(embed, obs, seed))
-    within, _ = evaluate_within_tumour(embed, obs, seed)
-    res.update(within)
-    res.update(neighbourhood_metrics(embed, obs))
-    res["knn_purity_other_patients"] = knn_purity_other_patients(embed, obs)
-    res.update(cycling_dependence(embed, obs, seed=seed))
-    return res
+    seeds = tuple(seeds)
+    if not seeds:
+        raise ValueError("at least one k-means seed is required")
+    if not embedding_sets:
+        raise ValueError("at least one named embedding set is required")
+
+    rows = []
+    for name, embedding_values in embedding_sets.items():
+        if isinstance(embedding_values, np.ndarray) and embedding_values.ndim == 2:
+            embeddings = [embedding_values]
+        else:
+            embeddings = list(embedding_values)
+        if not embeddings:
+            raise ValueError(f"embedding set {name!r} must contain at least one embedding")
+
+        replicate_ids = (
+            list(embedding_seeds[name])
+            if embedding_seeds is not None and name in embedding_seeds
+            else list(range(len(embeddings)))
+        )
+        if len(replicate_ids) != len(embeddings):
+            raise ValueError(f"embedding seed count for {name!r} must match its embedding count")
+
+        for replicate_id, embedding in zip(replicate_ids, embeddings):
+            values = np.asarray(embedding, dtype=np.float64)
+            if values.ndim != 2 or values.shape[0] != len(obs):
+                raise ValueError(f"embedding {name!r} must be 2D with one row per observation")
+            values = StandardScaler().fit_transform(values)
+            common = {
+                "method": name,
+                "embedding_seed": replicate_id,
+                "n_dims": values.shape[1],
+            }
+            common.update(neighbourhood_metrics(values, obs))
+            common["knn_purity_other_patients"] = knn_purity_other_patients(values, obs)
+
+            for seed in seeds:
+                row = {**common, "seed": seed}
+                row.update(evaluate_published_states(values, obs, seed))
+                within, _ = evaluate_within_tumour(values, obs, seed)
+                row.update(within)
+                row.update(cycling_dependence(values, obs, seed=seed))
+                rows.append(row)
+
+    return pd.DataFrame(rows)
 
 
 def train_seed_ari(embeds, k=4, seeds=range(5)):
@@ -163,11 +234,19 @@ def seed_summary(df, cols):
     standard deviation is taken over the training seeds (autoencoders), the ICA seeds (ICA) or, for the
     deterministic PCA, the k-means seeds.
     """
+    cols = list(cols)
     d = df.copy()
-    if "train_seed" not in d:
-        d["train_seed"] = np.nan
-    if "ica_seed" in d:
-        d["train_seed"] = d["train_seed"].fillna(d["ica_seed"])
-    d["unit"] = d["train_seed"].where(d["train_seed"].notna(), d["seed"])
+    if "embedding_seed" in d:
+        embedding_units = d.groupby("method")["embedding_seed"].transform("nunique")
+        d["unit"] = d["embedding_seed"].where(
+            (embedding_units > 1) & d["embedding_seed"].notna(),
+            d["seed"],
+        )
+    else:
+        if "train_seed" not in d:
+            d["train_seed"] = np.nan
+        if "ica_seed" in d:
+            d["train_seed"] = d["train_seed"].fillna(d["ica_seed"])
+        d["unit"] = d["train_seed"].where(d["train_seed"].notna(), d["seed"])
     g = d.groupby(["method", "unit"])[cols].mean().groupby("method")
     return pd.concat([g.mean().round(3), g.std().round(3).add_suffix("_std")], axis=1)

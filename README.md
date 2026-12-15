@@ -28,10 +28,15 @@ Run the notebooks **from the project root** (the folder that contains `src/` and
 | Step | Notebook | What it does | Output |
 |---|---|---|---|
 | 1 | `01_prepare_data.ipynb` | Builds the malignant-cell dataset, the GPR network (G2T, T2R), the permuted control networks and the fixed min/max scores | `data/prepared/` |
-| 2 | `02_baseline.ipynb` | PCA / ICA baselines, clustering, stability analysis | `data/prepared/` |
-| 3 | `03_gpr_autoencoder.ipynb` | GPR layers, masked autoencoder, dense control, rewired controls, sensitivity analyses | `data/prepared/`, `data/prepared/checkpoints/` |
+| 2 | `02_baseline.ipynb` | Raw-expression (2,000 highly variable genes), PCA and ICA baselines, clustering (KMeans, DBSCAN, Leiden), comparison with the published states, stability analysis, export of the baseline metrics for notebook 3 | `data/prepared/` (`baseline_*.csv`) |
+| 3 | `03_gpr_autoencoder.ipynb` | GPR layers, masked autoencoder, dense control, rewired controls, frozen-operator ablation, sensitivity analyses (masking fraction, embedding size), final comparison with the baselines, cluster signatures and overlap tests, stability analysis | `data/prepared/`, `data/prepared/checkpoints/` |
 
-`USE_CHECKPOINTS` (first code cell of notebook 3): `False` trains all models and saves their weights, `True` loads the saved weights instead. It is set to `True` by default; set it to `False` to retrain everything from scratch.
+Two switches in the first code cell of notebook 3 control the training:
+
+- `USE_CHECKPOINTS = True` (default) loads the saved weights of each model when a matching checkpoint exists; `False` trains all models from scratch and saves their weights.
+- `TRAIN_IF_MISSING = True` (default) trains and saves a model whose checkpoint does not exist yet when `USE_CHECKPOINTS = True`; `False` raises an error instead.
+
+A checkpoint is matched to its settings (`FRAC`, `EMB_DIM`, `EPOCHS`, `LAM`, network, seed, input data): changing one of them triggers a new training. When a checkpoint is loaded, no training loss is printed.
 
 ```
 01_prepare_data.ipynb
@@ -40,7 +45,7 @@ Run the notebooks **from the project root** (the folder that contains `src/` and
 src/
   clustering.py   clustering (KMeans, DBSCAN, Leiden), comparison with the published states, UMAP
   stability.py    stability of the clustering metrics across k, seeds and subsamples
-  evaluation.py   metrics used to compare the autoencoders and their controls
+  evaluation.py   shared representation metrics for baselines and autoencoders
 report/           LaTeX source and PDF
 data/             raw and prepared data, output CSV files and figures (not versioned, see data/README.md)
 ```
@@ -66,30 +71,35 @@ data/             raw and prepared data, output CSV files and figures (not versi
 | Batch size / epochs | 128 / 50 |
 | Validation split | 10% of the cells, fixed mask |
 | Loss | BCE + `LAM` x MSE, `LAM` = 1 |
-| GPR temperature | initial 1.0, bounds [0.2, 5] |
+| GPR temperature | initial 1.0, bounds [0.2, 5] (frozen-operator ablation: 1.0 and 0.2) |
 
 **Baselines**
 
-PCA and ICA (FastICA, `max_iter` 500) on standardised expression (all genes and 2,000 highly variable genes);
-component counts: all genes {7, 75}, highly variable genes {7, 49, 665, 1335}.
+- Raw expression: the 2,000 highly variable genes, standardised, without dimensionality reduction (the raw all-genes version was too slow and is not run).
+- PCA and ICA (FastICA, `max_iter` 500, applied to the PCA projection with the same number of components) on standardised expression (all genes and 2,000 highly variable genes).
+- Component counts: all genes {7, 75}, highly variable genes {7, 49, 665, 1335}. They were picked by hand from the PCA diagnostic (scree elbow: 75 and 49; Kaiser rule: 665; 90% of the variance: 1335 and 4548, which is not run for cost); 7 is a small value that is not given by a criterion. Since the component count is compared with the published states, the best baseline is an optimistic reference.
+- Each baseline is clustered with KMeans, DBSCAN and Leiden (`src/clustering.py`) and evaluated with the representation metrics of `src/evaluation.py`.
 
 ## Results
 
-k-means with k = 4 on the 16-dimensional embedding (standardised), 28 tumours, 6,863 malignant cells (6,576 annotated, 4,294 pure). Mean ± standard deviation over the 3 training seeds (each embedding evaluated with 5 k-means seeds). Higher is better for all columns except where noted.
+k-means with k = 4 on the 16-dimensional embedding (standardised), 28 tumours, 6,863 malignant cells (6,576 annotated, 4,294 pure). Mean ± standard deviation over the 3 training seeds (each embedding evaluated with 5 k-means seeds). Higher is better for all columns.
 
 | Model | ARI state4 (all) | ARI state4 (pure) | Within-tumour ARI | Patient mixing | kNN purity, other patients |
 |---|---|---|---|---|---|
 | Dense autoencoder | 0.260 ± 0.009 | 0.310 ± 0.006 | **0.232 ± 0.006** | 0.416 ± 0.002 | **0.625 ± 0.006** |
-| **GPR autoencoder** | **0.268 ± 0.014** | 0.340 ± 0.014 | 0.216 ± 0.009 | 0.462 ± 0.005 | 0.620 ± 0.009 |
+| **GPR autoencoder** | 0.268 ± 0.014 | 0.340 ± 0.014 | 0.216 ± 0.009 | 0.462 ± 0.005 | 0.620 ± 0.009 |
+| Frozen operators, tau = 1 | **0.276 ± 0.018** | **0.351 ± 0.020** | 0.214 ± 0.008 | 0.462 ± 0.004 | 0.619 ± 0.011 |
+| Frozen operators, tau = 0.2 | 0.252 ± 0.002 | 0.315 ± 0.011 | 0.206 ± 0.012 | 0.461 ± 0.009 | 0.621 ± 0.006 |
 | Permuted encoder (control A) | 0.215 ± 0.016 | 0.288 ± 0.024 | 0.209 ± 0.011 | **0.467 ± 0.014** | 0.607 ± 0.001 |
-| Permuted mask (control B) | 0.260 ± 0.033 | **0.347 ± 0.055** | 0.213 ± 0.013 | 0.464 ± 0.005 | 0.613 ± 0.011 |
+| Permuted mask (control B) | 0.260 ± 0.033 | 0.347 ± 0.055 | 0.213 ± 0.013 | 0.464 ± 0.005 | 0.613 ± 0.011 |
 | Permuted encoder and mask (control C) | 0.250 ± 0.008 | 0.300 ± 0.004 | 0.208 ± 0.022 | 0.456 ± 0.013 | 0.615 ± 0.004 |
 
 Notes:
 - ARI is computed against the published Neftel state4 labels, on all annotated cells (`all`) or on the clear-cut cells (`pure`).
 - Patient mixing is the share of neighbours from other patients, divided by its value expected by chance (higher means less patient-driven structure).
 - With only 3 training seeds, the standard deviations are rough estimates. The differences between the GPR autoencoder and the dense autoencoder are of the order of these standard deviations.
-- The baselines (raw expression, PCA, ICA) are evaluated with the shared protocol of `src/clustering.py`, whose full results are in `data/prepared/baseline_evaluation_metrics.csv` and `data/prepared/embedding_evaluation_comparison.csv`. They are not repeated here because that protocol does not standardise the embedding, so the numbers are not strictly comparable with the table above.
+- Baselines (raw expression, PCA, ICA) and autoencoders are evaluated with the same representation metrics from `src/evaluation.py`; the combined per-seed results and summary are written to `data/prepared/embedding_representation_metrics_comparison.csv` and `data/prepared/embedding_representation_metrics_summary.csv`. The baseline rows come from `baseline_representation_metrics.csv` and `baseline_representation_metrics_summary.csv` (notebook 2). For the baselines, the standard deviation is over the k-means seeds (PCA, raw) or the ICA seeds (ICA), not over training seeds. Reconstruction loss remains specific to autoencoders.
+- A separate shared clustering protocol from `src/clustering.py` writes `baseline_evaluation_metrics.csv` and `embedding_evaluation_comparison.csv`; it deliberately uses unstandardised embeddings. The two protocols give different values, in particular for the rewired encoder and for PCA/ICA: after standardisation, ICA applied to a PCA projection of the same size is a rotation of it, so its k-means clustering is identical to that of the PCA (for instance ARI 0.303 for 7 components on all genes), whereas the unstandardised protocol gives different values. State which protocol is used when quoting a number.
 
 ## External resources
 
